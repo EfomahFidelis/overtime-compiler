@@ -61,7 +61,9 @@ public static class Program
                     var rec = SheetExtractor.Extract(fileTag, page, lines, cls);
                     Enrich(rec, matcher, cfg, reviews);
                     records.Add(rec);
-                    Console.WriteLine($"{fileTag} p{page}: {cls.Kind,-8} {rec.SheetName ?? "-"}");
+                    Console.WriteLine($"{fileTag} p{page}: {cls.Kind,-8} {rec.SheetName ?? "-"} | " +
+                            $"WD={rec.Weekday} SA={rec.Saturday} SU={rec.Sunday} PH={rec.PublicHoliday} " +
+                            $"OTD={rec.OvertimeDays} TR={rec.TrainingDays} MED={rec.MedicalDays}");
                 }
                 catch (Exception ex)
                 {

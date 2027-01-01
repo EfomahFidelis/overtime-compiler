@@ -40,7 +40,8 @@ public static class SheetExtractor
             for (int i = 0; i < line.Words.Count; i++)
             {
                 var w = line.Words[i];
-                if (!Regex.IsMatch(w.Norm, $"^{label};?:?$")) continue;
+                string cleaned = Regex.Replace(w.Norm, "[^A-Z]", "");
+                if (cleaned != label) continue;
                 var right = line.Words.Skip(i + 1).Where(x => x.CenterX > w.Left + w.Width).ToList();
                 if (right.Count == 0) return null;
                 var picked = new List<WordBox>();
