@@ -20,7 +20,7 @@ public static class SheetExtractor
                 rec.Weekday = h[0]; rec.Saturday = h[1]; rec.Sunday = h[2]; rec.PublicHoliday = h[3];
                 break;
             case SheetKind.PerDay:
-                rec.OvertimeDays = ExtractDayTotal(lines, "TOTAL NO OF OVERTIME DAYS");
+                rec.OvertimeDays = ExtractDayTotal(lines, "NO OF OVERTIME DAYS");
                 break;
             case SheetKind.Training:
                 rec.TrainingDays = ExtractDayTotal(lines, "TOTAL NUMBER OF DAYS");
@@ -33,59 +33,80 @@ public static class SheetExtractor
         return rec;
     }
 
-    private static string? ExtractFieldAfterLabel(List<OcrLine> lines, string label)
+private static string? ExtractFieldAfterLabel(List<OcrLine> lines, string label)
+{
+    var stopWords = new HashSet<string>
+        { "OVERTIME", "DEPARTMENT", "LOCATION", "SIGN", "EXTRA", "COMPENSATION" };
+
+    foreach (var line in lines)
     {
-        foreach (var line in lines)
+        for (int i = 0; i < line.Words.Count; i++)
         {
-            for (int i = 0; i < line.Words.Count; i++)
+            var w = line.Words[i];
+            string cleaned = Regex.Replace(w.Norm, "[^A-Z]", "");
+            if (cleaned != label) continue;
+
+            // Words to the right, skipping punctuation-only words like "|" or "["
+            var right = line.Words.Skip(i + 1)
+                .Where(x => x.CenterX > w.Left + w.Width)
+                .Where(x => Regex.IsMatch(x.Text, "[A-Za-z]"))
+                .ToList();
+
+            var picked = new List<WordBox>();
+            foreach (var x in right)
             {
-                var w = line.Words[i];
-                string cleaned = Regex.Replace(w.Norm, "[^A-Z]", "");
-                if (cleaned != label) continue;
-                var right = line.Words.Skip(i + 1).Where(x => x.CenterX > w.Left + w.Width).ToList();
-                if (right.Count == 0) return null;
-                var picked = new List<WordBox>();
-                for (int k = 0; k < right.Count; k++)
-                {
-                    if (k > 0 && right[k].Left - right[k - 1].Right > right[k].Height * 2.5) break;
-                    picked.Add(right[k]);
-                }
-                string value = string.Join(" ", picked.Select(p => p.Text)).Trim();
-                if (value.Length < 3) return null;
-                string up = value.ToUpperInvariant();
-                if (up.Contains("DEPARTMENT") || up.Contains("OVERTIME COMPENSATION") ||
-                    up.Contains("LOCATION") || up.Contains("SIGN")) return null;
-                return value;
+                string xc = Regex.Replace(x.Norm, "[^A-Z]", "");
+                if (stopWords.Contains(xc)) break;
+                if (picked.Count > 0 &&
+                    x.Left - picked[^1].Right > x.Height * 2.5) break;
+                picked.Add(x);
+                if (picked.Count >= 4) break;   // names/ranks are short
             }
-        }
-        return null;
-    }
 
-    private static double?[] ExtractHourTotals(List<OcrLine> lines)
+            string value = string.Join(" ", picked.Select(p => p.Text)).Trim();
+            value = Regex.Replace(value, @"^[^A-Za-z]+|[^A-Za-z]+$", "");
+            if (value.Length < 3) continue;     // keep searching, do not give up
+            return value;
+        }
+    }
+    return null;
+}
+
+private static double?[] ExtractHourTotals(List<OcrLine> lines)
+{
+    var result = new double?[4];   // null = not found, not zero
+
+    // The raw hours sit on the "Total No of Overtime Hours" row.
+    // OCR mangles it, e.g. "Townoofoverimenious 4hrs ... oo | oo | 20 | oo | Naira",
+    // so match on NOOF + HRS/HOURS in the lower half of the page.
+    var line = lines.Skip(lines.Count / 2).FirstOrDefault(l =>
     {
-        var result = new double?[] { 0, 0, 0, 0 };
-        // var line = lines.FirstOrDefault(l => l.NormText.Contains("TOTAL") &&
-        //     l.NormText.Contains("OVERTIME") && l.NormText.Contains("HOURS"));
-        var line = lines.FirstOrDefault(l =>
-            SheetClassifier.Compact(l.NormText).Contains("TOTALOVERTIMEHOURS"));
-        if (line == null) return result;
+        string c = SheetClassifier.Compact(l.NormText);
+        return c.Contains("NOOF") && (c.Contains("HOURS") || c.Contains("HRS"));
+    });
+    if (line == null) return result;
 
-        var headers = FindHourColumnCenters(lines);
-        if (headers != null)
+    var nums = line.Words
+        .Where(w => TryParseTotalNumber(w.Text, out double v) && v >= 0 && v <= 744)
+        .ToList();
+
+    var headers = FindHourColumnCenters(lines);
+    if (headers != null)
+    {
+        foreach (var w in nums)
         {
-            foreach (var w in line.Words)
-                if (TryParseNumber(w.Text, out double v) && v >= 0 && v <= 744)
-                    result[NearestColumn(headers, w.CenterX)] = ((result[NearestColumn(headers, w.CenterX)] ?? 0) + v);
+            TryParseTotalNumber(w.Text, out double v);
+            result[NearestColumn(headers, w.CenterX)] = v;
         }
-        else
-        {
-            var nums = line.Words.Where(w => TryParseNumber(w.Text, out double v) && v >= 0 && v <= 744).ToList();
-            int startIdx = Math.Max(0, nums.Count - 4);
-            for (int i = 0; i < Math.Min(4, nums.Count); i++)
-            { TryParseNumber(nums[startIdx + i].Text, out double v); result[i] = v; }
-        }
-        return result;
     }
+    else
+    {
+        int startIdx = Math.Max(0, nums.Count - 4);
+        for (int i = 0; i < Math.Min(4, nums.Count); i++)
+        { TryParseTotalNumber(nums[startIdx + i].Text, out double v); result[i] = v; }
+    }
+    return result;
+}
 
     private static double?[]? FindHourColumnCenters(List<OcrLine> lines)
     {
@@ -160,10 +181,29 @@ public static class SheetExtractor
 
     public static bool TryParseNumber(string raw, out double value)
     {
-        string t = raw.Trim().Trim(':').Replace('O', '0').Replace(',', '.');
+        string t = raw.Trim().Trim(':').Replace('O', '0').Replace('o', '0').Replace(',', '.');
         if (t.StartsWith(".")) t = "0" + t;
         if (t.EndsWith(".")) t += "0";
         return double.TryParse(t, System.Globalization.NumberStyles.Float,
             System.Globalization.CultureInfo.InvariantCulture, out value);
     }
+
+    /// <summary>
+    /// Totals on the sheet are always printed with one decimal, e.g. 2.0.
+    /// OCR often drops the dot, giving "20", or reads 0.0 as "oo".
+    /// </summary>
+    private static bool TryParseTotalNumber(string raw, out double value)
+    {
+        value = 0;
+        string t = raw.Trim().Trim(':', '|', '[', ']');
+        if (!Regex.IsMatch(t, @"^[0-9Oo]+(\.[0-9Oo]+)?$")) return false;
+        if (!TryParseNumber(t, out value)) return false;
+        // No decimal point and ends in 0, e.g. "20" or "100": dot was dropped
+        if (!t.Contains('.') && value >= 10 && value % 10 == 0)
+            value /= 10.0;
+        return true;
+    }
+
+
+
 }
