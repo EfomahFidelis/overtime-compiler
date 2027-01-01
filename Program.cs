@@ -37,16 +37,16 @@ public static class Program
                 string png = Path.Combine(Path.GetTempPath(), $"ot_{Guid.NewGuid():N}.png");
                 try
                 {
-                    File.WriteAllBytes(png, ImagePreprocessor.Process(rendered));
+                   File.WriteAllBytes(png, rendered); // BYPASS TEST: was ImagePreprocessor.Process(rendered)
                     var words = OcrEngine.Run(png, cfg, psm: 6);
                     var lines = OcrEngine.ToLines(words);
                     var cls = SheetClassifier.Classify(lines);
 
-
-                    if (page == 1)
+                    // DEBUGGING BLOCK
+                    if (fileTag.Contains("Week_49") && (page == 2 || page == 4))
                     {
-                        Console.WriteLine($"--- DEBUG {fileTag} p1: {words.Count} words, {lines.Count} lines ---");
-                        foreach (var l in lines.Take(25))
+                       Console.WriteLine($"--- DEBUG {fileTag} p{page}: {words.Count} words, {lines.Count} lines ---");
+                       foreach (var l in lines)
                             Console.WriteLine($"  [{l.Top}] {l.Text}");
                         Console.WriteLine("--- END DEBUG ---");
                     }
@@ -61,6 +61,8 @@ public static class Program
                     var rec = SheetExtractor.Extract(fileTag, page, lines, cls);
                     Enrich(rec, matcher, cfg, reviews);
                     records.Add(rec);
+
+                    // DEBUGGING BLOCK
                     Console.WriteLine($"{fileTag} p{page}: {cls.Kind,-8} {rec.SheetName ?? "-"} | " +
                             $"WD={rec.Weekday} SA={rec.Saturday} SU={rec.Sunday} PH={rec.PublicHoliday} " +
                             $"OTD={rec.OvertimeDays} TR={rec.TrainingDays} MED={rec.MedicalDays}");
